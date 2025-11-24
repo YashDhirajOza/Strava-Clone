@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Run Tracker</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        #map {
+            flex: 1;
+            width: 100%;
+        }
+
+        .controls {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1000;
+            background: white;
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+            text-align: center;
+            min-width: 300px;
+        }
+
+        .stats {
+            margin-bottom: 15px;
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 10px;
+        }
+
+        .stat-item {
+            text-align: center;
+        }
+
+        .stat-label {
+            font-size: 12px;
+            color: #666;
+            text-transform: uppercase;
+        }
+
+        .stat-value {
+            font-size: 24px;
+            font-weight: bold;
+            color: #333;
+        }
+
+        button {
+            padding: 15px 30px;
+            font-size: 16px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s;
+            width: 100%;
+            margin-top: 10px;
+        }
+
+        #startBtn {
+            background: #4CAF50;
+            color: white;
+        }
+
+        #startBtn:hover {
+            background: #45a049;
+        }
+
+        #stopBtn {
+            background: #f44336;
+            color: white;
+            display: none;
+        }
+
+        #stopBtn:hover {
+            background: #da190b;
+        }
+
+        #pauseBtn {
+            background: #ff9800;
+            color: white;
+            display: none;
+        }
+
+        #pauseBtn:hover {
+            background: #e68900;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .status {
+            margin-top: 10px;
+            padding: 8px;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+
+        .status.recording {
+            background: #e8f5e9;
+            color: #2e7d32;
+        }
+
+        .status.paused {
+            background: #fff3e0;
+            color: #e65100;
+        }
+
+        .status.stopped {
+            background: #fce4ec;
+            color: #c2185b;
+        }
+
+        #savedRuns {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            z-index: 1000;
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+            max-width: 300px;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+
+        #savedRuns h3 {
+            margin-bottom: 10px;
+            font-size: 16px;
+        }
+
+        .run-item {
+            padding: 10px;
+            margin: 5px 0;
+            background: #f5f5f5;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        .run-item:hover {
+            background: #e0e0e0;
+        }
+
+        .run-item-title {
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+
+        .run-item-stats {
+            font-size: 12px;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    
+    <div class="controls">
+        <div class="stats">
+            <div class="stat-item">
+                <div class="stat-label">Distance</div>
+                <div class="stat-value" id="distance">0.00</div>
+                <div class="stat-label">km</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-label">Duration</div>
+                <div class="stat-value" id="duration">00:00</div>
+                <div class="stat-label">min:sec</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-label">Pace</div>
+                <div class="stat-value" id="pace">0:00</div>
+                <div class="stat-label">min/km</div>
+            </div>
+        </div>
+        
+        <button id="startBtn">Start Run</button>
+        <button id="pauseBtn">Pause</button>
+        <button id="stopBtn">Stop & Save</button>
+        
+        <div id="status" class="status"></div>
+    </div>
+
+    <div id="savedRuns">
+        <h3>Saved Runs</h3>
+        <div id="runsList"></div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        let map;
+        let currentPolyline;
+        let currentMarker;
+        let watchId;
+        let isTracking = false;
+        let isPaused = false;
+        let trackingData = {
+            points: [],
+            startTime: null,
+            pausedTime: 0,
+            lastPauseTime: null
+        };
+
+        // Initialize map
+        function initMap() {
+            map = L.map('map').setView([23.0225, 72.5714], 13); // Default to Ahmedabad
+            
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap contributors',
+                maxZoom: 19
+            }).addTo(map);
+
+            // Try to get user's location
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    (position) => {
+                        const lat = position.coords.latitude;
+                        const lng = position.coords.longitude;
+                        map.setView([lat, lng], 15);
+                        L.marker([lat, lng]).addTo(map)
+                            .bindPopup('You are here!')
+                            .openPopup();
+                    },
+                    (error) => {
+                        console.log('Error getting location:', error);
+                        updateStatus('Location access denied. Using default location.');
+                    }
+                );
+            }
+        }
+
+        // Haversine formula to calculate distance between two points
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371; // Earth's radius in km
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                     Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                     Math.sin(dLon/2) * Math.sin(dLon/2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+            return R * c;
+        }
+
+        // Calculate total distance
+        function getTotalDistance() {
+            let total = 0;
+            for (let i = 1; i < trackingData.points.length; i++) {
+                const p1 = trackingData.points[i - 1];
+                const p2 = trackingData.points[i];
+                total += calculateDistance(p1.lat, p1.lng, p2.lat, p2.lng);
+            }
+            return total;
+        }
+
+        // Get active duration (excluding paused time)
+        function getActiveDuration() {
+            if (!trackingData.startTime) return 0;
+            const now = Date.now();
+            const elapsed = now - trackingData.startTime;
+            return elapsed - trackingData.pausedTime;
+        }
+
+        // Update stats display
+        function updateStats() {
+            const distance = getTotalDistance();
+            const duration = getActiveDuration() / 1000; // in seconds
+            const pace = distance > 0 ? duration / 60 / distance : 0; // min/km
+
+            document.getElementById('distance').textContent = distance.toFixed(2);
+            
+            const mins = Math.floor(duration / 60);
+            const secs = Math.floor(duration % 60);
+            document.getElementById('duration').textContent = 
+                `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+            
+            const paceMins = Math.floor(pace);
+            const paceSecs = Math.floor((pace - paceMins) * 60);
+            document.getElementById('pace').textContent = 
+                `${paceMins}:${String(paceSecs).padStart(2, '0')}`;
+        }
+
+        // Update status message
+        function updateStatus(message, type = '') {
+            const statusEl = document.getElementById('status');
+            statusEl.textContent = message;
+            statusEl.className = 'status ' + type;
+        }
+
+        // Start tracking
+        function startTracking() {
+            if (!navigator.geolocation) {
+                alert('Geolocation is not supported by your browser');
+                return;
+            }
+
+            isTracking = true;
+            isPaused = false;
+            trackingData = {
+                points: [],
+                startTime: Date.now(),
+                pausedTime: 0,
+                lastPauseTime: null
+            };
+
+            document.getElementById('startBtn').style.display = 'none';
+            document.getElementById('pauseBtn').style.display = 'block';
+            document.getElementById('stopBtn').style.display = 'block';
+
+            updateStatus('Recording...', 'recording');
+
+            // Watch position
+            watchId = navigator.geolocation.watchPosition(
+                (position) => {
+                    if (!isPaused) {
+                        const point = {
+                            lat: position.coords.latitude,
+                            lng: position.coords.longitude,
+                            altitude: position.coords.altitude,
+                            timestamp: new Date().toISOString(),
+                            accuracy: position.coords.accuracy
+                        };
+
+                        trackingData.points.push(point);
+
+                        // Update map
+                        if (!currentPolyline) {
+                            currentPolyline = L.polyline([[point.lat, point.lng]], {
+                                color: 'red',
+                                weight: 4
+                            }).addTo(map);
+                        } else {
+                            currentPolyline.addLatLng([point.lat, point.lng]);
+                        }
+
+                        // Update or create marker
+                        if (currentMarker) {
+                            currentMarker.setLatLng([point.lat, point.lng]);
+                        } else {
+                            currentMarker = L.marker([point.lat, point.lng]).addTo(map);
+                        }
+
+                        // Center map on current position
+                        map.setView([point.lat, point.lng]);
+
+                        updateStats();
+                    }
+                },
+                (error) => {
+                    console.error('Error watching position:', error);
+                    updateStatus('GPS error: ' + error.message, 'stopped');
+                },
+                {
+                    enableHighAccuracy: true,
+                    maximumAge: 0,
+                    timeout: 5000
+                }
+            );
+
+            // Update stats every second
+            statsInterval = setInterval(updateStats, 1000);
+        }
+
+        // Pause tracking
+        function pauseTracking() {
+            isPaused = !isPaused;
+            
+            if (isPaused) {
+                trackingData.lastPauseTime = Date.now();
+                document.getElementById('pauseBtn').textContent = 'Resume';
+                updateStatus('Paused', 'paused');
+            } else {
+                if (trackingData.lastPauseTime) {
+                    trackingData.pausedTime += Date.now() - trackingData.lastPauseTime;
+                }
+                document.getElementById('pauseBtn').textContent = 'Pause';
+                updateStatus('Recording...', 'recording');
+            }
+        }
+
+        // Stop tracking and save
+        function stopTracking() {
+            if (watchId) {
+                navigator.geolocation.clearWatch(watchId);
+            }
+            if (statsInterval) {
+                clearInterval(statsInterval);
+            }
+
+            isTracking = false;
+            isPaused = false;
+
+            document.getElementById('startBtn').style.display = 'block';
+            document.getElementById('pauseBtn').style.display = 'none';
+            document.getElementById('stopBtn').style.display = 'none';
+            document.getElementById('pauseBtn').textContent = 'Pause';
+
+            if (trackingData.points.length > 0) {
+                saveRun();
+                updateStatus('Run saved!', 'stopped');
+            } else {
+                updateStatus('No data to save', 'stopped');
+            }
+
+            // Reset for next run
+            currentPolyline = null;
+            if (currentMarker) {
+                map.removeLayer(currentMarker);
+                currentMarker = null;
+            }
+        }
+
+        // Save run to local storage
+        function saveRun() {
+            const run = {
+                id: Date.now(),
+                date: new Date().toISOString(),
+                points: trackingData.points,
+                distance: getTotalDistance(),
+                duration: getActiveDuration() / 1000,
+                startTime: trackingData.startTime
+            };
+
+            let savedRuns = JSON.parse(localStorage.getItem('runs') || '[]');
+            savedRuns.push(run);
+            localStorage.setItem('runs', JSON.stringify(savedRuns));
+
+            displaySavedRuns();
+        }
+
+        // Display saved runs
+        function displaySavedRuns() {
+            const savedRuns = JSON.parse(localStorage.getItem('runs') || '[]');
+            const runsList = document.getElementById('runsList');
+            
+            if (savedRuns.length === 0) {
+                runsList.innerHTML = '<p style="color: #999; font-size: 14px;">No saved runs yet</p>';
+                return;
+            }
+
+            runsList.innerHTML = savedRuns.reverse().map(run => {
+                const date = new Date(run.date);
+                const mins = Math.floor(run.duration / 60);
+                const secs = Math.floor(run.duration % 60);
+                
+                return `
+                    <div class="run-item" onclick="viewRun(${run.id})">
+                        <div class="run-item-title">${date.toLocaleDateString()}</div>
+                        <div class="run-item-stats">
+                            ${run.distance.toFixed(2)} km • ${mins}:${String(secs).padStart(2, '0')}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // View a saved run on the map
+        function viewRun(runId) {
+            const savedRuns = JSON.parse(localStorage.getItem('runs') || '[]');
+            const run = savedRuns.find(r => r.id === runId);
+            
+            if (!run) return;
+
+            // Clear current polyline if exists
+            if (currentPolyline) {
+                map.removeLayer(currentPolyline);
+            }
+
+            // Draw the saved run
+            const coordinates = run.points.map(p => [p.lat, p.lng]);
+            currentPolyline = L.polyline(coordinates, {
+                color: 'blue',
+                weight: 4
+            }).addTo(map);
+
+            // Fit map to show entire route
+            map.fitBounds(currentPolyline.getBounds());
+
+            // Add start and end markers
+            const start = coordinates[0];
+            const end = coordinates[coordinates.length - 1];
+            
+            L.marker(start, {
+                icon: L.divIcon({className: 'start-marker', html: '🏁'})
+            }).addTo(map).bindPopup('Start');
+            
+            L.marker(end, {
+                icon: L.divIcon({className: 'end-marker', html: '🏁'})
+            }).addTo(map).bindPopup('End');
+        }
+
+        // Event listeners
+        document.getElementById('startBtn').addEventListener('click', startTracking);
+        document.getElementById('pauseBtn').addEventListener('click', pauseTracking);
+        document.getElementById('stopBtn').addEventListener('click', stopTracking);
+
+        // Initialize
+        initMap();
+        displaySavedRuns();
+    </script>
+</body>
+</html>
